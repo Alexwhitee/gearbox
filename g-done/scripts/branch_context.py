@@ -86,18 +86,67 @@ def target_ref(root, name):
     raise ValueError(f"合并目标分支 {name!r} 不存在，禁止回退默认分支")
 
 
+def merge_verified(root, change, candidate, destination):
+    """仅执行一次已检查的快进，不根据移动的分支名重新选取来源。"""
+    sg = _gate()
+
+    def git(*args):
+        result = sg._git_run(root, args, text=True, user_config=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "Git 操作失败")
+        return result.stdout.strip()
+
+    if not all(sg._is_full_oid(oid or "") for oid in (candidate, destination)):
+        raise ValueError("合并须提供 gate 返回的完整 merge_oid 和 target_oid")
+    directory, ref = locate(root, change)
+    if ref != "HEAD" or git("rev-parse", "HEAD") != candidate:
+        raise ValueError("归档或来源已变化，请重跑 gate")
+    data = read(root, directory, candidate)
+    if not data or not data["merge_target"]:
+        raise ValueError("未请求合并")
+    target = data["merge_target"]
+    work = data["work_branch"]
+    base = directory.relative_to(root).as_posix() + "/"
+    if git("symbolic-ref", "HEAD") != "refs/heads/" + work:
+        raise ValueError("须在已记录的工作分支合并")
+    if git("status", "--porcelain") or sg.ls_tree_map(root, candidate, [base + ".skip-merge"]):
+        raise ValueError("工作区不干净或已标记跳过合并")
+    sg.check_merge_candidate(root, candidate, base)
+    target_path = target_ref(root, target)
+    if git("rev-parse", target_path) != destination:
+        raise ValueError("合并目标已变化，请重跑 gate")
+    git("merge-base", "--is-ancestor", destination, candidate)
+    if target_path.startswith("refs/remotes/"):
+        git("checkout", "-b", target, "--track", target_path)
+    else:
+        git("checkout", target, "--")
+    if (git("symbolic-ref", "HEAD") != "refs/heads/" + target or
+            git("rev-parse", "HEAD") != destination or
+            git("rev-parse", "refs/heads/" + work) != candidate or git("status", "--porcelain")):
+        raise ValueError("切换后分支或工作区变化，已停止在目标分支，请重新核对")
+    git("merge", "--ff-only", candidate)
+    if git("rev-parse", "HEAD") != candidate:
+        raise ValueError("合并后目标与已验证提交不一致，请人工核对")
+    return {"merged": candidate, "target": target}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("init", "show", "set-target"))
+    p.add_argument("action", choices=("init", "show", "set-target", "merge"))
     p.add_argument("--root", default=".")
     p.add_argument("--change", required=True)
     p.add_argument("--source", help="切分支前记录的起始分支名")
     p.add_argument("--base", help="切分支前记录的完整提交 OID")
     p.add_argument("--target", help="仅用户明确指定其它合并目标时使用")
+    p.add_argument("--merge-oid")
+    p.add_argument("--target-oid")
     a = p.parse_args(argv)
     root = Path(a.root).resolve()
     sg = _gate()
     try:
+        if a.action == "merge":
+            print(json.dumps(merge_verified(root, a.change, a.merge_oid, a.target_oid)))
+            return 0
         directory, ref = locate(root, a.change)
         old = read(root, directory, ref)
         current = sg.run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")

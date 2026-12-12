@@ -2,7 +2,7 @@
 # 坏→UNKNOWN(6) 不回退；absent（无 frontmatter / 无 ship-gate 键）→ 既有无锚语义（不回退 inline，
 # 正文残留 inline 锚被完全忽略）。归档读半场仍 dual-read inline（永久，见 test_gate_anchor_scope）。
 # 沿用 test_gate_*.py 的 fixture 构造法：写 openspec/changes/{c}/ 报告 + 跑 decide，断言退出码/verdict。
-from conftest import commit_all, mkchange, head_sha, write_report, fingerprint
+from conftest import commit_all, mkchange, head_sha, write_report, fingerprint, write_anchored_report
 from test_gate_preflight import run_gate
 from test_gate_tail import impl_done
 
@@ -21,10 +21,8 @@ def test_live_verify_frontmatter_pass(repo):
     d = impl_done(repo)
     d.joinpath("code-review-report.md").write_text(
         _cr_pass_anchored(repo), encoding="utf-8")
-    v_sha, v_manifest = fingerprint(repo, head_sha(repo), "code")
-    d.joinpath("verify-report.md").write_text(
-        f'---\nship-gate:\n  verify: PASS\n  reviewed_sha: {v_sha}\n'
-        f'  reviewed_manifest: "{v_manifest}"\n---\n# 验证报告\n', encoding="utf-8")
+    commit_all(repo, "review")
+    write_anchored_report(repo, d, "verify-report.md", "HEAD", "code", verify="PASS")
     commit_all(repo, "cr+verify")
     code, js, _ = run_gate(repo)
     assert code == 0 and js["verdict"] == "RUN_VERIFY"

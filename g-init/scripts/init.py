@@ -1355,7 +1355,7 @@ def run(root, mode):
             print("  · 编辑 openspec/config.yaml 的「## 本项目」context 段，填本项目 tech stack/约定")
         else:
             print("  · 合并 openspec/config.yaml：把模版的「通用」context 段 + rules 并入，保留你的「本项目」段")
-        print("  · 安装配套 skill：bash ~/.skills/g-skills/setup.sh（/g-spec-review /g-code-review /g-done）")
+        print("  · 安装配套 skill：bash ~/.skills/g-skills/setup.sh（/g-review spec、/g-review code、/g-done）")
 
 
 def _die(msg):

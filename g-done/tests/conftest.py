@@ -119,4 +119,7 @@ def write_anchored_report(root, d, name, ref, domain, change="demo", body=None, 
     （sha + manifest 同批落盘，互证恒成立），供多数「锚到某个 ref 上监视域内容」的正例
     fixture 使用，替代逐处手写 `sha=head_sha(repo)` 的旧写法。"""
     sha, manifest = fingerprint(root, ref, domain, change)
+    if fields.get("verify") == "PASS":
+        prefix = d.relative_to(root).as_posix() + "/"
+        fields["verification_sha"] = _sg_module.verification_digest(root, ref, prefix, body or f"# {name}\n")
     return write_report(d, name, sha, manifest, body=body, **fields)

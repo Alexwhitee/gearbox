@@ -25,7 +25,11 @@ def mk_archive(repo, name, verify_pass=True):
         (arch / ".g-branch.json").write_text(json.dumps(dict(
             source_branch="main", work_branch=work, base_sha=head, merge_target="main")))
     (arch / "proposal.md").write_text("归档\n", encoding="utf-8")
-    if verify_pass:
+    if verify_pass and head and work.startswith("feat/"):
+        from conftest import write_anchored_report
+        commit_all(repo, "archive inputs")
+        write_anchored_report(repo, arch, "verify-report.md", "HEAD", "code", verify="PASS")
+    elif verify_pass:
         (arch / "verify-report.md").write_text(
             "<!-- ship-gate: verify=PASS -->\n", encoding="utf-8")
     return arch

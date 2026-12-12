@@ -44,13 +44,18 @@ def _functional_chain(count):
     return parts
 
 
-def test_plan_budget_within_budget_passes():
-    text = _plan(*_functional_chain(4), _closing(5, "1, 2, 3, 4"))
-    res = ir.plan_budget(text)
+@pytest.mark.parametrize("count", [1, 2, 4, 6])
+def test_plan_budget_within_budget_passes(count):
+    ids = list(range(1, count + 1))
+    res = ir.plan_budget(_plan(*_functional_chain(count), _closing(count + 1, ", ".join(map(str, ids)))))
     assert res["violations"] == []
-    assert res["budgeted"] == [1, 2, 3, 4]
-    assert res["closing"] == [5]
+    assert res["budgeted"] == ids
+    assert res["closing"] == [count + 1]
     assert res["migration_batches"] == []
+
+
+def test_closing_ticket_alone_is_not_a_plan():
+    assert ir.plan_budget(_plan(_closing(1, "none")))["violations"]
 
 
 def test_plan_budget_over_budget_without_markers_fails():

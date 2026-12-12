@@ -9,6 +9,7 @@ import pytest
 from conftest import _git, commit_all, head_sha, mkchange
 from test_gate_preflight import run_gate
 import branch_context as bc
+from conftest import write_anchored_report
 
 SCRIPT = Path(bc.__file__)
 
@@ -37,7 +38,8 @@ def start(repo, in_place=False, target=None):
 
 
 def archive(repo, directory):
-    (directory / "verify-report.md").write_text("<!-- ship-gate: verify=PASS -->\n")
+    commit_all(repo, "verification inputs")
+    write_anchored_report(repo, directory, "verify-report.md", head_sha(repo), "code", verify="PASS")
     destination = repo / "openspec/changes/archive/2026-11-11-demo"
     destination.parent.mkdir(parents=True, exist_ok=True)
     directory.rename(destination)
@@ -53,8 +55,8 @@ def test_explicit_return_to_starting_branch_not_default(repo):
     code, state, _ = run_gate(repo)
     assert code == 0 and state["verdict"] == "RUN_VERIFY"
     assert state["merge_target"] == "a" and state["base_sha"] == base
-    _git(repo, "checkout", state["merge_target"])
-    _git(repo, "merge", "--ff-only", state["work_branch"])
+    result = cli(repo, "merge", "--merge-oid", state["merge_oid"], "--target-oid", state["target_oid"])
+    assert result.returncode == 0, result.stderr
     _, state, _ = run_gate(repo)
     assert state["verdict"] == "SHIPPED"
     assert _git(repo, "branch", "--show-current").stdout.strip() == "a"
@@ -217,3 +219,44 @@ def test_g_reads_legacy_branch_context_after_archive(repo):
     code, state, _ = run_gate(repo)
     assert code == 0 and state["verdict"] == "SHIPPED"
     assert (destination / ".sdflow-branch.json").read_bytes() == original
+
+@pytest.mark.parametrize("change", ["source", "evidence", "legacy", "config"])
+def test_unverified_archive_cannot_merge(repo, change):
+    directory, base = start(repo, target="a")
+    proof = directory / "impl-reports/task2-test.md"
+    proof.parent.mkdir()
+    proof.write_text("tests passed")
+    dest = archive(repo, directory)
+    assert run_gate(repo)[1]["merge_oid"] == head_sha(repo)
+    if change == "source":
+        (repo / "after.py").write_text("changed")
+    elif change == "evidence":
+        (dest / "impl-reports/task2-test.md").unlink()
+    elif change == "config":
+        (repo / "openspec/config.yaml").write_text("test-suites: {}")
+    else:
+        (dest / "verify-report.md").write_text("<!-- ship-gate: verify=PASS -->")
+    commit_all(repo, "unverified")
+    assert run_gate(repo)[0] == 6
+    assert cli(repo, "merge", "--merge-oid", head_sha(repo), "--target-oid", base).returncode == 6
+    assert _git(repo, "rev-parse", "a").stdout.strip() == base
+
+
+@pytest.mark.parametrize("move", ["work", "target", "dirty", "skip"])
+def test_merge_rechecks_refs_and_worktree(repo, move):
+    directory, base = start(repo, target="a")
+    dest = archive(repo, directory)
+    if move == "skip":
+        (dest / ".skip-merge").touch()
+        commit_all(repo, "skip")
+    candidate = head_sha(repo)
+    if move == "work":
+        commit_all(repo, "another commit")
+    elif move == "target":
+        _git(repo, "branch", "-f", "a", "main")
+    elif move == "dirty":
+        (repo / "user").write_text("draft")
+    before = _git(repo, "rev-parse", "a").stdout
+    assert cli(repo, "merge", "--merge-oid", candidate, "--target-oid", base).returncode == 6
+    assert _git(repo, "rev-parse", "a").stdout == before
+    assert _git(repo, "branch", "--show-current").stdout.strip() == "feat/demo"

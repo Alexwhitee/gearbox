@@ -362,6 +362,8 @@ def plan_budget(plan_text: str) -> dict:
                 "（Blocked-by 须覆盖全部批次）")
 
     budgeted = sorted(t for t in deps if t not in batches and t not in closing_ids)
+    if not budgeted:
+        violations.append("至少需要一张功能票")
     if len(budgeted) > BUDGET_MAX:
         violations.append(
             f"预算票 {len(budgeted)} 张，超出上限 {BUDGET_MAX}：{budgeted}"
@@ -566,7 +568,7 @@ def _run_git_z(root: Path, args: List[str]) -> List[str]:
 def _collect_changed(root: Path, base: str, head_arg: Optional[str]) -> Tuple[str, Set[str]]:
     """changed 路径集合 + 实际使用的 head。`--head` 给出 ⇒ 提交范围模式（`git diff --name-only
     -z <base> <head>`，不含未跟踪文件）；否则 ⇒ 工作树模式（diff base 对工作树 ∪ 未跟踪文件）。
-    两种模式均硬排除以 `openspec/` 开头的路径。"""
+    排除记账路径，保留会改变验收命令的配置。"""
     if head_arg:
         head = _rev_parse(root, head_arg)
         changed = set(_run_git_z(root, ["diff", "--name-only", "-z", base, head]))
@@ -574,7 +576,7 @@ def _collect_changed(root: Path, base: str, head_arg: Optional[str]) -> Tuple[st
         head = _rev_parse(root, "HEAD")
         changed = set(_run_git_z(root, ["diff", "--name-only", "-z", base]))
         changed |= set(_run_git_z(root, ["ls-files", "--others", "--exclude-standard", "-z"]))
-    changed = {p for p in changed if not p.startswith("openspec/")}
+    changed = {p for p in changed if not p.startswith("openspec/") or p == "openspec/config.yaml"}
     return head, changed
 
 
@@ -810,6 +812,8 @@ def suite_scope(root: Path, base_arg: Optional[str], head_arg: Optional[str], ch
                     "把这些层移入默认域的 layers（迁移期残留 MUST 清理，不静默忽略）")
             domains, default_name = _validate_domains(domains_raw)
             hit_domains, mapping = _classify_changed(changed, domains, default_name)
+            if "openspec/config.yaml" in changed:
+                hit_domains = sorted(domains)
             layers, skipped_layers = _aggregate_layers(domains, hit_domains)
         else:
             hit_domains = []

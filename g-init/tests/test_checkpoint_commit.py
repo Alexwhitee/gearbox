@@ -50,14 +50,14 @@ class TestCheckpointCommit:
     def test_commits_untracked_with_conventional_message(self, tmp_path):
         repo = _init_repo(tmp_path)
         (repo / "a.txt").write_text("hi", encoding="utf-8")
-        r = _run(repo, "ff", "生成 proposal/design/specs/tasks")
+        r = _run(repo, "ff", "生成 proposal/design/specs/tasks", "--files", "a.txt")
         assert r.returncode == 0
         assert _subject(repo) == "checkpoint(ff): 生成 proposal/design/specs/tasks"
 
     def test_no_desc_omits_colon(self, tmp_path):
         repo = _init_repo(tmp_path)
         (repo / "a.txt").write_text("hi", encoding="utf-8")
-        assert _run(repo, "spec-review").returncode == 0
+        assert _run(repo, "spec-review", "", "--files", "a.txt").returncode == 0
         assert _subject(repo) == "checkpoint(spec-review)"
 
     def test_desc_with_shell_metachars_stays_literal(self, tmp_path):
@@ -65,7 +65,7 @@ class TestCheckpointCommit:
         repo = _init_repo(tmp_path)
         (repo / "a.txt").write_text("hi", encoding="utf-8")
         payload = 'break $HOME `whoami` and "quotes"'
-        assert _run(repo, "ff", payload).returncode == 0
+        assert _run(repo, "ff", payload, "--files", "a.txt").returncode == 0
         assert _subject(repo) == f"checkpoint(ff): {payload}"
 
 
@@ -114,3 +114,57 @@ def test_report_checkpoint_rejects_outside_or_traversal_paths(tmp_path, path):
     r = _run(repo, "demo:verify", "报告", "--", path)
     assert r.returncode == 2
     assert _git(repo, "rev-list", "--all", "--count").stdout.strip() == "0"
+
+
+def test_unscoped_checkpoint_refuses_dirty_tree(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "user.txt").write_text("draft")
+    assert _run(repo, "ff", "desc").returncode != 0
+    assert not _git(repo, "ls-files").stdout
+
+
+@pytest.mark.parametrize("mode", ["--files", "--archive"])
+def test_only_named_files_and_preserve_other_staged_paths(tmp_path, mode):
+    repo = _init_repo(tmp_path)
+    (repo / "openspec").mkdir()
+    (repo / "openspec/draft").write_text("user")
+    _git(repo, "add", "openspec/draft")
+    (repo / "openspec/owned").write_text("owned")
+    r = _run(repo, "demo:task1-work", "docs: 归档", mode, "openspec/owned")
+    assert r.returncode == 0, r.stderr
+    assert _git(repo, "ls-tree", "--name-only", "-r", "HEAD").stdout.strip() == "openspec/owned"
+    assert _git(repo, "diff", "--cached", "--name-only").stdout.strip() == "openspec/draft"
+    if mode == "--archive":
+        assert _subject(repo) == "docs: 归档"
+
+
+def test_archive_blocks_staged_source_and_mixed_file(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "openspec").mkdir()
+    (repo / "app.py").write_text("user")
+    _git(repo, "add", "app.py")
+    (repo / "openspec/report").write_text("report")
+    assert _run(repo, "archive", "docs: done", "--archive", "openspec/report").returncode != 0
+    (repo / "app.py").write_text("mixed")
+    assert _run(repo, "task", "work", "--files", "app.py").returncode != 0
+    assert _git(repo, "show", ":app.py").stdout == "user"
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_archive_move_includes_both_paths_and_preserves_draft(tmp_path, staged):
+    repo = _init_repo(tmp_path)
+    old = "openspec/changes/demo/report.md"
+    new = "openspec/changes/archive/2026-12-12-demo/report.md"
+    (repo / old).parent.mkdir(parents=True)
+    (repo / old).write_text("reviewed")
+    assert _run(repo, "demo:verify", "report", "--", old).returncode == 0
+    (repo / new).parent.mkdir(parents=True)
+    (repo / old).rename(repo / new)
+    if staged:
+        _git(repo, "add", "-A", "--", old, new)
+    (repo / "openspec/draft").write_text("user")
+    _git(repo, "add", "openspec/draft")
+    result = _run(repo, "demo:done-archive", "docs: archive", "--archive", old, new)
+    assert result.returncode == 0, result.stderr
+    assert _git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.strip() == new
+    assert _git(repo, "diff", "--cached", "--name-only").stdout.strip() == "openspec/draft"

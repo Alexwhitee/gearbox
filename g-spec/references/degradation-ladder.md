@@ -43,7 +43,7 @@
 | **在其它 feature 分支上开新 change** | FF-0 三分支判定 | 「其它」→ **halt 问人**（从当前切出 / 回 base 切出 / 就地继续） | 未建目录 |
 | **`git checkout -b` 失败（分支已存在）** | 命令 exit code | fallback `git checkout feat/{change}`（存在则复用）；再失败即如实报告让人决定 | — |
 | **陈旧 `decision-memo.md`** | 相位 C 起手核身份字段（change/branch）对不上当前盘面 | **拒绝进 C**，呈现旧 memo 摘要给人确认；MUST NOT 静默复用 | — |
-| **生成产物半截/无效** | `status --json`（存在态）+ `validate --strict`（合格态）**分开判** | validate 不过即判该产物**未完成**，按错误类别修复或重试（**非**「文件存在即跳过」）；写入用临时文件 + 原子替换 | 按 preimage 精确回滚该文件 |
+| **生成产物半截/无效** | `status --json`（存在态）+ `validate --strict`（合格态）**分开判** | 逐件对照模板和载荷核验完整性，全部必需产物齐备后才运行整项严格验证，失败后定位问题再重验（**非**「文件存在即跳过」）；写入用临时文件 + 原子替换 | 按 preimage 精确回滚该文件 |
 | **CLI schema 漂移（版本对、行为变）** | `instructions --json` 后做最小 schema 断言 | **fail-closed 中止**，报实际版本 + 修复命令 | 未写产物 |
 | **openspec CLI 不可用/报错** | 命令 exit code | **fail-closed 中止**（含版本与修复命令） | `new change` 前后各记一次 change 目录快照；非零退出后核 `.openspec.yaml`/`status`，**精确报告 partial state，MUST NOT 假定其原子性** |
 | **生成中断（部分产物完成）** | `status` + `validate` 对账 | 如实报告完成/未完成清单；按相位状态机重入 | 分支内 git 状态即真相 |

@@ -522,7 +522,7 @@ done 不把对话里的“刚才应该做完了”当状态，而是运行 `ship
 
 #### mode=plan：把规格拆成票
 
-计划读取 design、tasks 和 specs，默认切成 **3–6 张纵向功能票，加 1 张收尾票**。纵向切片要求一张票能穿过必要的存储/接口/消费端或测试路径，产生可验证行为。
+计划读取 design、tasks 和 specs，按独立可验证的行为切成 **1–6 张纵向功能票，加 1 张收尾票**。纵向切片要求一张票能穿过必要的存储/接口/消费端或测试路径，产生可验证行为。
 
 `tickets.md` 中每张票有：
 
@@ -531,7 +531,7 @@ done 不把对话里的“刚才应该做完了”当状态，而是运行 `ship
 - `R-ID`：对应的需求标识。
 - 可执行、可观察的验收条件。
 
-收尾票必须唯一，`R-ID: all`，并明确依赖全部功能票。出票后运行预算检查并提交；`tickets.md` 的首次提交是后续完成标签窗口的起点。
+收尾票必须唯一，写明 `R-ID: all` 和 `**Verification:** suite-scope`，并明确依赖全部功能票。出票后运行预算检查并提交；`tickets.md` 的首次提交是后续完成标签窗口的起点。
 
 `tasks.md` 是变更级工作清单；`tickets.md` 是实施时的依赖与验收计划。两者职责不同，不能用一个文件替换另一个。
 
@@ -600,7 +600,7 @@ verify 要求执行者不信任复选框和既有报告措辞，重新核对 tas
 5. 在 `verify-report.md` 中记录需求、证据、未覆盖与缺口。
 6. 限定路径提交报告，写入经过基准核对的 PASS / FAIL 与内容锚，再提交锚。
 
-没有证据的“应该完成”不能写成已通过。零用例的成功退出不能算有效通过；环境故障不能算产品通过。
+写入 PASS 时脚本复核唯一收尾报告、被测提交和各测试层记录。旧活动报告缺少 `verification_sha` 时需要重新验收。没有证据的“应该完成”不能写成已通过。零用例的成功退出不能算有效通过；环境故障不能算产品通过。
 
 ### 6.8 hand-off、archive 与最终完成
 
@@ -613,7 +613,7 @@ verify PASS 后：
 - **delta 核验**：检查归档变更与主 specs 的同步，失败先补齐，不能直接进入归档提交。
 - **commit / merge**：保存归档结果；默认留在工作分支结束；只有明确指定目标时做 ff-only merge，也可按显式 `.skip-merge` 暂停合并。
 
-CLI 同步失败存在 skill 内定义的 fallback：仍经 CLI 处理归档，再依真实代码补同步主 specs，并验证相关 spec 与 delta。fallback 不是忽略同步失败。
+CLI 同步失败时保留错误并核查搬迁状态。禁止自动用 `--skip-specs` 绕过失败。已搬迁的变更从递归核验和补同步恢复。
 
 <a id="planning"></a>
 
@@ -997,9 +997,9 @@ JSON 中 `g-spec-review`、`g-code-review` 等旧 next 名是兼容值，由 don
 
 | 报告 | 结论字段 | 监视域 |
 |---|---|---|
-| `spec-review-report.md` | `design_approved` | proposal / design / specs 的已提交内容 |
+| `spec-review-report.md` | `design_approved` | proposal / design / specs / decision-memo 的已提交内容 |
 | `code-review-report.md` | `code_review` | 排除 openspec 记账域后的已提交代码内容 |
-| `verify-report.md` | `verify` | 同上 |
+| `verify-report.md` | `verify` | 源码及验证输入、证据、验证正文 |
 
 另外保存：
 
@@ -1016,7 +1016,7 @@ JSON 中 `g-spec-review`、`g-code-review` 等旧 next 名是兼容值，由 don
 
 这使流程可以“提交报告 → 写锚 → 提交锚”，而不会因为报告本身推进 HEAD 就立刻失鲜。
 
-设计域不同：它监视本次 change 的 proposal / design / specs，并在进入实现的窗口检查。它没有声称在后续所有阶段都持续检查设计变化。
+设计域在所有活动阶段检查 proposal、design、specs 和决策纪要。变更后必须重新审查、明确批准。verify PASS 额外记录 `verification_sha`，绑定这些材料、元数据、任务与票据、两份评审报告、实施报告、测试配置和验证正文。未提交的验证材料不能用于交接。旧 PASS 缺此字段时重新验证，手工补写无效。
 
 ### 10.5 PASS 写入的基准保护
 
@@ -1202,10 +1202,10 @@ spec 创建 change 前遵循 FF-0：
 普通模式：
 
 ```text
-checkpoint-commit.sh <step> [描述]
+checkpoint-commit.sh <step> "<描述>" --files <逐文件路径...>
 ```
 
-它仍然使用 `git add -A`。因此阶段起手和 checkpoint 前必须检查工作树，避免混入用户已有文件、其它任务或测试生成物。
+有改动时必须提供仓根相对文件清单。脚本只暂存并提交指定文件，拒绝目录与部分暂存的混合修改。开始前和提交前核对归属，不能把用户原有改动列入本次清单。
 
 代码审和 verify 报告必须使用限定路径的模式：
 
@@ -1220,11 +1220,11 @@ checkpoint-commit.sh <step> <描述> -- openspec/<文件> ...
 - 只提交指定路径，保留无关文档的暂存状态。
 - 配合 `--expected-ref` 防止未验证源码被写入 PASS。
 
-这些行为不意味着所有流程提交都自动隔离了无关文件。普通 checkpoint 和最终归档提交仍需遵守干净起手与范围检查。
+最终归档使用 `checkpoint-commit.sh <change>:done-archive "docs(scope): 归档变更" --archive <逐文件路径...>`，与报告一样限制在 openspec 内，旧路径和新路径都须列明。升级后从运行 checkout 重跑 `bash setup.sh` 刷新辅助脚本。
 
 ### 12.3 合并方式与边界
 
-有合并目标时，收尾使用 `git merge --ff-only`，不自动 rebase、不强行解决非快进问题、不自动 push。
+有合并目标时，使用 `branch_context.py merge --change <name> --merge-oid <merge_oid> --target-oid <target_oid>`，传入同次 gate 给出的完整提交号。程序复查两端、源码与验证输入后，按固定提交执行 `git merge --ff-only`，不自动 rebase、不强行解决非快进问题、不自动 push。
 
 如果记录的合并目标已经有了与工作分支分叉的提交，ff-only 会失败。此时应报告分叉与可选处理，让有权限的人决定如何更新分支；不能为了完成流程擅自 reset 或强推。
 
@@ -1469,7 +1469,7 @@ update 不自动把模板中的全部 context / rules 覆盖进已有配置。�
 | 在途 change 重入时询问继续还是新开 | 两种意图产物不同，需要确认；不要让 AI 静默重建已有 change |
 | 设计报告写通过，done 仍 REFUSE_START | 检查是否有用户明确批准、设计锚是否由脚本写入及是否新鲜 |
 | 全部复选框已勾，仍 CONTINUE_IMPL | gate 要求完成 checkpoint；读取现有实现，补真实自审与验收后再提交标签 |
-| UNKNOWN 提示计划/收尾票有问题 | 核对固定标题、唯一 R-ID: all、完整依赖、计划提交窗口，不手改 gate 绕过 |
+| UNKNOWN 提示计划/收尾票有问题 | 核对 `**Verification:** suite-scope`、唯一 R-ID: all、完整依赖、计划提交窗口，不手改 gate 绕过 |
 | 报告存在，但 STEP_IN_PROGRESS | 缺结论/内容锚、frontmatter 不完整，或 defer 票号未对账；按 reason 补实际步骤 |
 | RERUN_STALE | 被审内容变了；重跑对应步骤，不复制旧指纹到新报告 |
 | PASS 写锚要求 expected-ref | 新保护要求检查前捕获完整提交 OID；缺基准应重新检查，不能临时取 HEAD 糊过去 |
@@ -1626,9 +1626,9 @@ CI 配置包含 Linux / macOS 的机械检查及 Windows 相关 smoke。主机�
 | 内联检查共享上下文 | 多视角能降低遗漏，不保证消除作者偏置；没有自动跨模型第二意见 |
 | gate 不执行语义审查或测试 | 它验证结构、身份与内容关系，不能证明报告真实或需求充分 |
 | gate 以已提交内容为核心盘面 | 脏源码需由写锚和提交/合并前检查处理，不能把旧结论扩展到未提交工作树 |
-| 代码域排除 openspec | 记账变化不会自动触发代码失鲜；规则、规格与测试配置的语义影响仍需执行者核验 |
-| 设计新鲜度有窗口 | 主要保护进入实现的阶段，不承诺进入代码审后持续阻断每次设计文字变化 |
-| 归档终态不重新验证源码 | verify 后的正常收尾不应再改源码；异常手改不能靠旧归档 PASS 自证 |
+| 代码域排除 openspec | 验证输入另算摘要。测试配置变更触发所有域重验，测试效果仍需执行者核验 |
+| 设计批准的有效期 | 活动期间核对批准范围，纯交接记账不触发重审 |
+| 历史归档与延迟合并 | 已完成归档继续可读，延迟合并必须匹配可复核的源码和验收摘要 |
 | 分支约定不负责更新远程 | origin 引用可能过时，目标解析成功不等于远程最新；明确变更目标不自动 rebase |
 | project-local schema 不是自动跟随上游的分支管理器 | 没有 fork 漂移机械检测或自动 rebase，需要维护者核对升级 |
 | issues 不是实施管线 | 登记问题不等于修复，真实实现仍走 change 与验证 |

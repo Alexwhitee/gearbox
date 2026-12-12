@@ -4,8 +4,8 @@
 
 active 报告只认头部 ship-gate frontmatter：design_approved、code_review、verify。
 reviewed_sha 是监视域 manifest 的 SHA-256（64 hex），与 reviewed_manifest 同批互证，
-不是 Git commit。设计域监视 proposal/design/specs，进入实现前检查；代码域监视
-openspec/ 外的提交内容，代码审与 verify 都检查。脏工作树不作为新鲜度输入。
+不是 Git commit。设计域监视 proposal/design/specs/决策纪要，活动期间持续检查；代码域监视
+openspec/ 外的提交内容，代码审与 verify 都检查。verify PASS 另绑定配置、验收与证据。
 归档兼容旧 inline verify 锚；坏锚不能回退成 PASS。
 
 tickets.md 首次提交到 HEAD 是完成标签窗口，仅 checkpoint(change:taskN-slug)
@@ -29,7 +29,7 @@ UNKNOWN / 6 / -：坏结构、坏锚或无法可靠判定。
 旧 next 名仅用于 JSON 兼容，由 g-done 映射到 g-review spec/code。
 
 旧 metrics 配置和 lens 度量锚不再参与 gate；历史数据仅供 retro 只读汇总。
-已知边界：只看已提交代码；设计失鲜窗口在实现结束后关闭；归档终态不重验源码；
+历史归档可读，未合并的归档必须重新核对候选提交。
 同名旧归档、历史改写与旧裸标签混用仍需遵守 change 身份及提交纪律。
 """
 # [T74/grill-amendment Q2] 已知不覆盖（登记越权盲区，非正常可达）：
@@ -157,6 +157,7 @@ CAUSE_GIT_TIMEOUT = "git-timeout"             # 调用超时（Task2 接入）
 CAUSE_ANCHOR_MISSING = "anchor-missing"       # reviewed_sha/reviewed_manifest 字段缺失（含报告读不到）
 CAUSE_ANCHOR_INVALID = "anchor-invalid"       # 〔sweep-pool-debt D3/D4〕reviewed_sha 语法非法 /
                                                # 非 64-hex（旧 40-hex 格式锚）/ 与 reviewed_manifest 不互证
+CAUSE_UNVERIFIED_MERGE = "unverified-merge"
 CAUSE_READ_FAILED = "read-failed"             # 仓损坏 / 权限（Task3/4 接入）
 CAUSE_YQ_UNAVAILABLE = "yq-unavailable"       # yq 未安装 / 检测到非 mikefarah/yq（身份校验失败）
 
@@ -521,7 +522,7 @@ def _manifest_entries_from_bytes(manifest_bytes):
     return entries
 
 
-DESIGN_WATCHED_NAMES = ("proposal.md", "design.md")   # 〔sweep-pool-debt D2〕tasks.md 移出监视集
+DESIGN_WATCHED_NAMES = ("proposal.md", "design.md", "decision-memo.md")   # 〔sweep-pool-debt D2〕tasks.md 移出监视集
 
 
 def run_git_bytes(root, *args):
@@ -713,6 +714,63 @@ class HtmlCommentTracker:
         return start_inside
 
 
+def verification_paths(base):
+    return design_pathspecs(base) + [base + name for name in (
+        "tasks.md", "tickets.md", "impl-reports/", ".openspec.yaml",
+        "spec-review-report.md", "code-review-report.md",
+    )] + ["openspec/config.yaml"]
+
+
+def verification_digest(root, ref, base, body=None):
+    """归档搬迁只改变目录前缀。验收开始到写锚间仅容许 tasks 复选框变化。"""
+    entries = {}
+    for path, value in ls_tree_map(root, ref, verification_paths(base)).items():
+        key = path[len(os.fsencode(base)):] if path.startswith(os.fsencode(base)) else path
+        if key == b"tasks.md" and body is None:
+            rc, raw = run_git_bytes(root, "cat-file", "blob", value[2].decode())
+            if rc:
+                raise GateIndeterminate("无法读取 tasks.md", CAUSE_READ_FAILED)
+            raw = re.sub(rb"(?m)^([ \t]*[-*] )\[[xX ]\]", rb"\1[ ]", raw)
+            value = (*value[:2], hashlib.sha256(raw).hexdigest().encode())
+        entries[key] = value
+    if body is not None:
+        entries[b"verify-body"] = (b"100644", b"blob", hashlib.sha256(
+            body.replace("\r\n", "\n").strip().encode()).hexdigest().encode())
+    return fingerprint_entries(entries)[1]
+
+
+def report_body(text):
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].lstrip("\ufeff").strip() == "---":
+        for i, line in enumerate(lines[1:], 1):
+            if line.strip() == "---":
+                return "".join(lines[i+1:])
+    return text
+
+
+def dirty_inputs(root, paths):
+    rc, raw = run_git_bytes(root, "status", "--porcelain", "-z", "--untracked-files=all",
+                            "--", *paths)
+    if rc:
+        raise GateIndeterminate("无法核对未提交改动", CAUSE_READ_FAILED)
+    return bool(raw)
+
+
+def check_merge_candidate(root, ref, base):
+    """历史 PASS 只供查询，实际合并必须有可复核的源码与验收摘要。"""
+    rc, text = run_git_rc(root, "show", f"{ref}:{base}verify-report.md")
+    state, err = parse_ship_gate_frontmatter(text)
+    if rc or err or state.get("verify") != "PASS" or not state.get("verification_sha"):
+        raise GateIndeterminate("归档缺少可复核的验证锚，禁止自动合并，请重新验收", CAUSE_UNVERIFIED_MERGE)
+    source = {k: v for k, v in ls_tree_map(root, ref, recursive=False).items() if k != b"openspec"}
+    manifest, digest = fingerprint_entries(source)
+    if (digest != state.get("reviewed_sha") or
+            base64.b64encode(manifest).decode() != state.get("reviewed_manifest")):
+        raise GateIndeterminate("待合并源码与验证版本不一致，须重新评审和验证", CAUSE_UNVERIFIED_MERGE)
+    if state["verification_sha"] != verification_digest(root, ref, base, report_body(text)):
+        raise GateIndeterminate("归档后的验收输入或证据已变化，须重新验证", CAUSE_UNVERIFIED_MERGE)
+
+
 def is_stale(root, rel, scope, change):
     """〔sweep-pool-debt D2/D3/D9〕内容指纹单一源判定。scope: 'design'|'code'。
     返回 `(stale, freshness)` 二元组。
@@ -722,7 +780,7 @@ def is_stale(root, rel, scope, change):
     之比较——不再把锚值当 git ref 解析（旧实现曾以锚 sha 取 `ls_tree_map`，锚已改为
     不可解析为 git 对象的内容摘要，此路径整体删除）。
 
-    design 域仅盯本 change 四件套路径（proposal/design 与 specs/，tasks.md 已移出
+    design 域仅盯本 change 的批准范围（proposal/design/decision-memo 与 specs/，tasks.md 已移出
     监视集〔D2〕）——不可套用整个 openspec/changes/{change}/：该目录还装着 cr/verify/
     hand-off 等正常尾流产物，套用整目录会让收尾提交把 design-approved 误判陈旧（链自锁）。
     """
@@ -839,6 +897,7 @@ def _enum_validator(allowed):
 FIELD_VALIDATORS = {field: _enum_validator(vals) for field, vals in FIELD_ENUMS.items()}
 FIELD_VALIDATORS["reviewed_sha"] = _is_full_oid
 FIELD_VALIDATORS["reviewed_manifest"] = _is_base64_manifest_line
+FIELD_VALIDATORS["verification_sha"] = lambda val: isinstance(val, str) and bool(re.fullmatch("[0-9a-f]{64}", val))
 
 
 def parse_ship_gate_frontmatter(text):
@@ -944,15 +1003,14 @@ def parse_ship_gate_frontmatter(text):
 
     # ── 预扫描通过（结构干净）：委托 yq 做真正的 YAML 取值 ──
     try:
-        parsed = _yq('."ship-gate"', text=text, front_matter=True, default={})
+        # 直接解析已切出的 YAML，避免 --front-matter 在只读环境中创建临时文件。
+        parsed = _yq('."ship-gate"', text="\n".join(block) + "\n", default={})
     except RuntimeError:
         # yq 语法级解析失败（如字段值内未闭合引号）——预扫描管不到值内部语法，交给 yq
         # 自己报错；本函数只需把"取不出"折成 bad-type，不需要复述 yq 的原始错误文本
         # （错误文本对 (field, category) 这个契约无意义，且会让同一坏因产生不同措辞）。
         return {}, ("frontmatter", "bad-type")
     if not isinstance(parsed, dict):
-        # [R5/F4] 理论不可达的双保险——`_yq()` 已对 front_matter 模式做过 dict 校验；
-        # 本函数自己的①阶段头形检测（FIX-2）本就先于此拦下所有非规范头形态。
         return {}, ("ship-gate", "bad-type")
 
     state = {}
@@ -1032,7 +1090,7 @@ def emit(verdict, exit_code, next_step, reason, **extra):
 # 窗口 = `RUN_PLAN` / `CONTINUE_IMPL` 两个「进入实现期」的判定。窗口右边界是
 # 「代码审报告出现」而非「最后一个任务打勾」——代码审过程中本来就会改代码与文档。
 def guard_design_freshness(root, change, report):
-    """窗口内求值 design 域失鲜；stale ⇒ `REFUSE_START` 并**带出锚值**〔ADR-4〕。
+    """活动期持续求值 design 域失鲜；stale ⇒ `REFUSE_START` 并**带出锚值**〔ADR-4〕。
 
     fresh 或不失鲜 ⇒ 原样返回，由调用方继续 emit 它自己的判定。
     """
@@ -1064,31 +1122,10 @@ def guard_design_freshness(root, change, report):
     # 组成步骤变成撞门者的自赦通道（spec「重锚脚本 MUST NOT 出现在默认处置指引中」）。
     emit("REFUSE_START", EXIT_REFUSE, None,
          "design-approved 之后监视集内容已变 → 拍板失鲜，改设计须重审"
-         "（重跑 g-spec-review 后重新拍板补锚）。触发点：" + detail,
+         "（重跑 /g-review spec 后重新拍板补锚）。触发点：" + detail,
          reviewed_sha=sha)
 
 
-def emit_windowed(root, change, report, verdict, exit_code, next_step, reason, **extra):
-    """求值窗口内的 `emit`：先过 design 域失鲜闸门，再 emit 本分支的判定。
-
-    两个入口（`RUN_PLAN` / `CONTINUE_IMPL`）**各自**调用本函数 —— 这是
-    「两分支各自接入、各自无旁路」的实现形态：拆掉任何**一处**的包装，只有该分支的用例变红。
-    """
-    guard_design_freshness(root, change, report)
-    emit(verdict, exit_code, next_step, reason, **extra)
-
-
-# [harden-gate-git-layer Task3 · ADR-4 · tasks 2.8] `_stale_trigger_hint` / `StaleResult.trigger`
-# 已随帧比较整簇退役：触发点诊断原本**依附于帧遍历**（要 sha + subject），帧遍历没了之后，
-# 为凑齐这段诊断而保留一条枚举通路，等于把刚砍掉的推断面从后门放回来。且该能力在 code 域
-# 从未真正接通过（两个 code 域调用点本就二元解包丢弃 trigger）。
-# 取代者 = `emit` 输出 `reviewed_sha`（录下来的常量，打印零推断成本）+ reason 拼出可执行的
-# `git diff <reviewed_sha> HEAD -- …`（Task4 接入）。
-
-
-# [mlh-p5 Task2/D3；Task6 退役 live inline] live 读点分流：frontmatter 有效→state；坏→UNKNOWN(6)；
-# absent→None 交调用方走既有无锚语义（**不再回退 inline**）。坏 frontmatter 的退出码映射集中于此
-# （越域/重复键/坏语法/类型不符→UNKNOWN，歧义须人裁、防 exit0 重跑死循环）。
 def _fail_closed_on_bad(err, label):
     field, cat = err
     # [harden-gate-git-layer Task1 fix1 · F1] 锚字段自身语法非法 ⇒ 走 ANCHOR_INVALID 专属诊断。
@@ -1481,19 +1518,19 @@ def plan_closing_ticket_check(plan):
             + ", ".join(sorted(closing, key=int)) + "），收尾票须唯一")
     closing_id = closing[0]
 
-    # [T289] 收尾票格式约束——spec impl-orchestration 已 MUST：收尾 ticket 为「实现验证」票、
-    # 验收标准为运行本 change 聚合测试套件；此前只验 R-ID: all + Blocked-by 覆盖，
-    # 任意普通功能票伪标 R-ID: all 即可冒充收尾票绕过聚合回归。
+    # 新票显式声明执行契约，旧票仍可沿用中英文模板。结构校验不代替写锚时核对证据。
     title, body = _plan_task_titles_and_bodies(text).get(closing_id, ("", ""))
-    if "实现验证" not in title:
-        return False, (
-            f"声明 R-ID: all 的 Task {closing_id} 标题（{title.strip() or '空'}）不含「实现验证」"
-            "——收尾票须为「实现验证」票，普通功能票 MUST NOT 标 R-ID: all"
-            "（见 design「收尾票的定位」节）")
-    if "聚合" not in body:
-        return False, (
-            f"收尾 ticket（Task {closing_id}）验收标准未提及聚合测试套件——"
-            "其验收 SHALL 为运行本 change 聚合测试套件（单元+集成+e2e）并全部通过")
+    if re.search(r"不要运行聚合|跳过聚合|do not run (?:the )?suite", body, re.I):
+        return False, f"收尾票 Task {closing_id} 与聚合测试要求冲突"
+    contract = re.findall(r"(?m)^\s*\*\*Verification:\*\*[ \t]*(.*)$", body)
+    if contract:
+        if len(contract) != 1 or contract[0].strip() != "suite-scope":
+            return False, f"收尾票 Task {closing_id} 须唯一声明 **Verification:** suite-scope"
+    else:
+        if "实现验证" not in title and "final validation" not in title.lower():
+            return False, f"Task {closing_id} 缺少实现验证声明，请注明 **Verification:** suite-scope"
+        if "聚合" not in body and "run suite" not in body.lower():
+            return False, f"Task {closing_id} 缺少聚合测试要求，请注明 **Verification:** suite-scope"
 
     try:
         parse_blocked_by, TopoError = _load_parse_blocked_by()
@@ -1694,7 +1731,13 @@ def decide(root, change):
                 merged, _ = run_git_rc(root, "merge-base", "--is-ancestor", archive_commit, target)
                 if merged == 0:
                     emit("SHIPPED", EXIT_OK, None, "归档已并入本 change 指定目标。未 push", **common)
-                emit("RUN_VERIFY", EXIT_OK, "g-done", "已归档，继续合并到本 change 指定目标", **common)
+                candidate = run_git(root, "rev-parse", "--verify", "HEAD")
+                destination = run_git(root, "rev-parse", "--verify", target)
+                if not candidate or not destination or len(head_dirs) != 1:
+                    emit("UNKNOWN", EXIT_UNKNOWN, None, "归档、来源或目标不能唯一确定")
+                check_merge_candidate(root, candidate, common["archive_dir"] + "/")
+                emit("RUN_VERIFY", EXIT_OK, "g-done", "已归档，继续合并到本 change 指定目标",
+                     merge_oid=candidate, target_oid=destination, **common)
             if rc != 0:
                 continue
             state = archived_verify_state(root, "HEAD", archive_dir)
@@ -1751,10 +1794,6 @@ def decide(root, change):
              "reviewed_sha + reviewed_manifest 三字段，锚值由脚本计算，MUST NOT 手写）；"
              "reviewed_sha 记的是被批准的盘面（拍板放行的那个提交），不是写报告的时刻"
              + _unclosed_frontmatter_hint(report))
-    # [harden-gate-git-layer Task4 · ADR-3 · tasks 2.5] **求值窗口**：design 域失鲜原本在此处
-    # 无条件全阶段求值。现改为只在三个「进入实现期」的分支各自 emit 之前求值
-    # （`emit_windowed` 单一实现点）——判据只在它保护的风险真实存在的阶段求值。
-    # 这里**有意留空**：任何把检查加回本位置的改动都等于取消窗口限定（见 emit_windowed 头注释）。
     # ── verify 冲突锚早检（坏 frontmatter → UNKNOWN，保步序早停）──
     # [mlh-p5 Task6 D1] live 只读 frontmatter（inline 回退已退役）：坏 frontmatter（含重复
     # verify 键=冲突的等价形态 duplicate-key）→ live_ship_gate_state 内 UNKNOWN(6) emit 早停；
@@ -1763,6 +1802,9 @@ def decide(root, change):
     vfile = cdir / "verify-report.md"
     if vfile.is_file():
         live_ship_gate_state(vfile, "verify")   # 坏→UNKNOWN(6) 早停；live 只读 frontmatter
+    guard_design_freshness(root, change, report)
+    if dirty_inputs(root, design_pathspecs(change_base(change))):
+        emit("REFUSE_START", EXIT_REFUSE, None, "批准范围存在未提交改动，请先核对设计并重新评审")
     # ── step 6/7：plan 与完成判据〔Q2 窗口主锚〕──────────────────
     # [harden-implement-review-loop Task3 · D5/adr-0033 · remove-superpowers-pipeline Task2]
     # 计划文件名经共享 resolver 定位（单名 tickets.md）；tickets.md 缺席且遗留旧名
@@ -1772,9 +1814,7 @@ def decide(root, change):
     except LegacyPlanNameFound as exc:
         emit("UNKNOWN", EXIT_UNKNOWN, None, str(exc))
     if plan is None:
-        # [Task4 · tasks 2.6] 窗口入口①
-        emit_windowed(root, change, report,
-                      "RUN_PLAN", EXIT_OK, "g-implement",
+        emit("RUN_PLAN", EXIT_OK, "g-implement",
                       "计划文件缺（tickets.md 未找到）")
     # [impl-review-fix CR-F1] 未闭合 fenced code block（悬空 ```）→ 悬空围栏会吞掉真实
     # 未勾项与 Task 标题（假✅/漏 task）→ plan 无法可靠解析 → fail-safe UNKNOWN（先于其余判据）。
@@ -1819,9 +1859,7 @@ def decide(root, change):
         if not sha:
             emit("UNKNOWN", EXIT_UNKNOWN, None,
                  (plan_note + "；" if plan_note else "") + "plan 未提交，完成标签窗口不可判；先提交出票产物")
-        # [Task4 · tasks 2.6] 窗口入口②
-        emit_windowed(root, change, report,
-                      "CONTINUE_IMPL", EXIT_OK, "g-implement",
+        emit("CONTINUE_IMPL", EXIT_OK, "g-implement",
                       (plan_note + "；" if plan_note else "")
                       + f"实现进度 {len(done_in_plan)}/{n}（窗口 [{sha[:7] or '-'}, HEAD] 闭区间，集合归属）",
                       done_tasks=sorted(done_in_plan, key=int))
@@ -1907,6 +1945,13 @@ def decide(root, change):
             reason += cr_stale_note
             extra["cr_freshness"] = "stale"
         emit("VERIFY_FAIL", EXIT_VFAIL, None, reason, **extra)
+    prefix = change_base(change)
+    if dirty_inputs(root, verification_paths(prefix) + [prefix + "verify-report.md"]):
+        emit("STEP_IN_PROGRESS", EXIT_OK, "g-done", "验证材料或锚尚未提交，先核对并提交，再复查 gate")
+    body = report_body(_read_report_text(vf, "verify"))
+    if vf_front.get("verification_sha") != verification_digest(root, "HEAD", prefix, body):
+        emit("RERUN_STALE", EXIT_OK, "g-done",
+             "验证输入锚缺失或配置、需求、证据变化，请重新验证", freshness="stale")
     # ── final：active 存在 + verify PASS → 收尾未完（绝不 SHIPPED）─────
     # [spec-review-amendment H1/HRTG-1] active 目录仍在 = archive 尚未发生（真 archive 移走
     # active）→ 本态至多「待收尾」。真 SHIPPED（归档后）由 decide 开头的 D3 短路识别
@@ -1931,6 +1976,7 @@ _INDETERMINATE_ADVICE = {
     CAUSE_ANCHOR_INVALID: "reviewed_sha 非 64 位小写 hex（旧 40-hex 格式锚 / 缩写 / HEAD / 坏值），"
                           "或与 reviewed_manifest 不互证"
                           " → 重跑写锚脚本（anchor_writeback.py）重新计算并写入内容锚",
+    CAUSE_UNVERIFIED_MERGE: "保留归档，核对已验收版本和当前差异，禁止直接补锚或合并",
     CAUSE_READ_FAILED: "读取失败（仓损坏 / 权限）→ 检查仓完整性",
     CAUSE_YQ_UNAVAILABLE: "yq 未安装或版本不对（须 mikefarah/yq，非 kislyuk/yq）"
                           " → 按错误信息中的安装方式装好后重跑",

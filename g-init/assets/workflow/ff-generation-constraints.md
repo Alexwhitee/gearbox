@@ -32,7 +32,7 @@
 > 只要未命中该 grammar——包括 wrapper、目录切换、compound、换行、前后散文、无效 literal/option 或动态名——一律记录 `command-unverifiable`，不尝试细分原因或解释 shell。
 > 此未判定路径只输出 `additionalContext`，**MUST NOT 解析 shell**，也不设置 `permissionDecision`；多处创建调用则先行 stacking deny。
 > hook 实现同一条三分支判定：**保护分支 → deny**；**已在 `feat/{该 change}` → 放行**；**其它 feature 分支 → deny 并要求先问人**（人确认「就地继续」后**分两步**敲：先单独 `touch <仓根>/openspec/.ff0-ack`，**再重跑** `openspec new change <name>`——**MUST NOT 写成 `touch … && openspec …` 一条**：PreToolUse 在命令执行**前**判定，那一刻哨兵还不存在，守卫会把这条命令连同 touch 一起 deny，唯一逃生口变死循环。**该哨兵是给人拍板用的一次性逃生口：守卫读到即删、只对下一次调用生效，只有用户明确选择普通业务分支就地继续后执行者才可单独 touch，MUST NOT 自主选择绕过**；判据只看文件在不在，MUST NOT 从命令串里认口令——命令串是无界的 shell 语法面）。
-> **残留令牌是真实的绕过口，如实登记**：人若在自己的终端里敲 `openspec new change`（hook 根本不触发），哨兵**永不被消费**，会留在盘上静默放行下一次调用。缓解只做两件**有界**的事：① 哨兵带**有界时效**，超窗即失效并自动删除（把「常驻绕过口」压成一个短窗口）——窗口长度的**单一源** = hook 的 `ACK_TTL_SECONDS`，deny 文案按 `// 60` 自报分钟数，**本文与 hook 散文一律不写死数字**（手抄一份即与常量分叉、改常量不会红）；判据是**双边**的 `0 ≤ now − mtime ≤ TTL`——单边式在 mtime 落在未来（时钟回拨 / 从备份恢复保留 mtime）时恒真，窗口形同虚设；② `/openspec/.ff0-ack` 进 canonical runtime gitignore（`assets/snippets/runtime-gitignore.txt`），防 `checkpoint-commit.sh` 的 `git add -A` 把它提交入库、让每个 clone 都带一个。窗口内的残留仍是真洞，本 hook **MUST NOT 声称堵死它**——它从来不是安全边界，真正的防线是纪律 + review。
+> **残留令牌是真实的绕过口，如实登记**：人若在自己的终端里敲 `openspec new change`（hook 根本不触发），哨兵**永不被消费**，会留在盘上静默放行下一次调用。缓解只做两件**有界**的事：① 哨兵带**有界时效**，超窗即失效并自动删除（把「常驻绕过口」压成一个短窗口）——窗口长度的**单一源** = hook 的 `ACK_TTL_SECONDS`，deny 文案按 `// 60` 自报分钟数，**本文与 hook 散文一律不写死数字**（手抄一份即与常量分叉、改常量不会红）；判据是**双边**的 `0 ≤ now − mtime ≤ TTL`——单边式在 mtime 落在未来（时钟回拨 / 从备份恢复保留 mtime）时恒真，窗口形同虚设；② `/openspec/.ff0-ack` 进 canonical runtime gitignore（`assets/snippets/runtime-gitignore.txt`），防误提交入库、让每个 clone 都带一个。窗口内的残留仍是真洞，本 hook **MUST NOT 声称堵死它**——它从来不是安全边界，真正的防线是纪律 + review。
 > Git 探测异常一律 silent fail-open；命令语义未判定则按上述无决策 context 诚实显形。文档级强制（调用方注入 + review 核对）作为补充层。
 
 ## 切片建议
@@ -40,15 +40,7 @@
 design.md 决策区 **SHOULD** 含「切片建议」节（初步 ticket 划分 + 阻塞边草图）；节缺席时决策区
 **MUST** 写明一句为何不需要——「有节」或「有缺席理由」二择一恒成立，不存在两者皆缺的合规态。
 
-草图票数须落 **3–6 张垂直切片**预算内；超出该预算须在节内注明 expand–contract 例外依据（迁移批次出票时须带 `Transform` / `Migration-of` 机读声明，由 `impl_route.py plan-budget` 校验）。**不足预算
-也有一条与 expand–contract 并列的合法例外**〔impl-review-fix，harden-ticket-slicing〕：**决策区**写明
-成立的「单票交付」缺席理由（即本节合规缺席）、且出票确为 1 张功能票时视为合规——该例外不需要额外
-注明依据，缺席理由本身即依据。拆分标准的完整规则与 why 见单一源
-[`reference/change-decomposition-standard.md`](./reference/change-decomposition-standard.md)。
-
-出 ticket 模式（`g-implement`）如何消费该节（默认采纳 / 实质偏离如何记录 / T10-choice 复核
-必触发条件）单一源在 `g-implement/SKILL.md` 出票模式起手检查段——本文件只定义生成侧档位，
-不复制消费语义，避免两处漂移。
+按独立可验证的行为切分，预算为 **1–6 张功能票**，另加一张覆盖所有功能票的收尾验证票。简单改动可以单票交付，不为凑数拆分。超过上限应拆为多个 change，只有符合 expand–contract 约束的迁移批次可以豁免。迁移须带 `Transform` / `Migration-of` 声明，由 `impl_route.py plan-budget` 校验。
 
 切片建议内容 **MUST NOT** 使用 `wayfinder-resolved:` 前缀——该前缀留给 roadmap wayfinding 效力范围内
 的已决 ticket 溯源（`openspec/roadmaps/{name}/footage/`），混用会让溯源指向错误的出处。

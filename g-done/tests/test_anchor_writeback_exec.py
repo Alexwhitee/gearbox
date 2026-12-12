@@ -6,6 +6,7 @@
 """
 import base64
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -88,6 +89,13 @@ def _code_report(repo):
     (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
     report = d / "verify-report.md"
     report.write_text("# PASS\n", encoding="utf-8")
+    (d / "tickets.md").write_text("### Task 2: 实现验证\n**R-ID:** all\n", encoding="utf-8")
+    commit_all(repo, "tested code")
+    head = head_sha(repo)
+    (d / "impl-reports").mkdir()
+    (d / "impl-reports/task2-suite.md").write_text(
+        json.dumps({"head": head, "layers": {"unit": {}}}) +
+        f"\nunit | pytest | 0 | 3 | {head[:8]}\n", encoding="utf-8")
     commit_all(repo, "code ready for verification")
     return report, head_sha(repo)
 
@@ -112,6 +120,64 @@ def test_pass_rejects_code_committed_after_verification(repo, capsys):
                  "--domain", "code", "--set", "verify=PASS", "--expected-ref", checked])
     assert "源码已偏离" in capsys.readouterr().err
     assert "ship-gate:" not in report.read_text(encoding="utf-8")
+
+
+def test_pass_rejects_config_committed_during_verification(repo, capsys):
+    report, checked = _code_report(repo)
+    (repo / "openspec/config.yaml").write_text("test-suites: {}\n", encoding="utf-8")
+    commit_all(repo, "new test configuration")
+    with pytest.raises(SystemExit):
+        aw.main(["--root", str(repo), "--change", "demo", "--report", report.name,
+                 "--domain", "code", "--set", "verify=PASS", "--expected-ref", checked])
+    assert "测试配置" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("defect", ["missing", "zero", "wrong-sha", "no-result"])
+def test_pass_cannot_reanchor_missing_or_invalid_evidence(repo, defect, capsys):
+    report, _ = _code_report(repo)
+    proof = report.parent / "impl-reports/task2-suite.md"
+    data = proof.read_text(encoding="utf-8")
+    if defect == "missing":
+        proof.unlink()
+    else:
+        data = {"zero": data.replace("| 3 |", "| 0 |"), "wrong-sha": data + "unit | pytest | 0 | 1 | HEAD\n",
+                "no-result": data.splitlines()[0]}[defect]
+        proof.write_text(data, encoding="utf-8")
+    commit_all(repo, "invalid proof before re-verification")
+    with pytest.raises(SystemExit):
+        aw.main(["--root", str(repo), "--change", "demo", "--report", report.name,
+                 "--domain", "code", "--set", "verify=PASS", "--expected-ref", head_sha(repo)])
+    assert "收尾票报告" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("result,valid", [
+    ("", True),
+    ("unit | pytest | 1 | 3 | {head}\n## 既有红测\nintegration | old | B1", False),
+    ("unit | pytest | 1 | 3 | {head}\n## 既有红测\nunit | old | B1", True),
+    ("unit | tool | filter | 0 | 3 | {head}", True),
+])
+def test_closing_evidence_layers(repo, result, valid):
+    report, checked = _code_report(repo)
+    proof = report.parent / "impl-reports/task2-suite.md"
+    scope = {"head": checked, "layers": {"unit": {}} if result else {},
+             "unconfigured_layers": ["e2e"]}
+    proof.write_text("```json\n" + json.dumps(scope, indent=2) + "\n```\n"
+                     "e2e | — | 未覆盖（本仓无此层） | CI 与 README 均无端到端测试\n"
+                     + result.format(head=checked), encoding="utf-8")
+    commit_all(repo, "record suite result")
+    args = ["--root", str(repo), "--change", "demo", "--report", report.name,
+            "--domain", "code", "--set", "verify=PASS", "--expected-ref", head_sha(repo)]
+    if valid:
+        aw.main(args)
+        assert _read_state(report)["verification_sha"]
+    else:
+        with pytest.raises(SystemExit):
+            aw.main(args)
+
+
+def test_read_report_without_writable_tmpdir(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "unavailable"))
+    assert sg.parse_ship_gate_frontmatter("---\nship-gate:\n  verify: PASS\n---\n") == ({"verify": "PASS"}, None)
 
 
 def test_pass_accepts_report_only_commit_after_verification(repo):
@@ -245,7 +311,7 @@ def test_writeback_preserves_other_top_level_frontmatter_fields(repo):
     (d / "proposal.md").write_text("# proposal\n", encoding="utf-8")
     (d / "design.md").write_text("# design\n", encoding="utf-8")
     (d / "spec-review-report.md").write_text(
-        "---\ntitle: 一份带标题的报告\nship-gate:\n  verify: PASS\n---\n# report\n",
+        "---\ntitle: 一份带标题的报告\nship-gate:\n  design_approved: true\n---\n# report\n",
         encoding="utf-8")
     commit_all(repo, "seed change with extra frontmatter field")
     aw.main(["--root", str(repo), "--change", "demo",

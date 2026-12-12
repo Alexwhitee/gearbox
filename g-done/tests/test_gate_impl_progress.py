@@ -122,13 +122,13 @@ def test_merged_branch_inner_commits_do_enter_window(repo):
     assert js["verdict"] == "CONTINUE_IMPL" and js["done_tasks"] == []
 
 def test_plan_task1_same_commit_counts(repo):
-    # 〔B1 闭区间〕plan 与 checkpoint(task1-) 同 commit（checkpoint add -A 携带未提交 plan）
+    # 〔B1 闭区间〕plan 与 checkpoint(task1-) 同 commit（同一提交包含 plan 和 task1）
     # → task1 锚在窗口起点 sha 自身，排他窗口会漏数；闭区间须计入
     # [harden-gate-git-layer Task1 · tasks 4.1] 两段提交：四件套先落盘 → 报告携锚后落盘
     d = mkchange(repo)
     (d / "proposal.md").write_text("# p\n〔TG-01：工具链〕\n", encoding="utf-8")
     commit_all(repo, "seed change artifacts")     # 被批准的盘面（无 plan）
-    write_report(d, "spec-review-report.md", head_sha(repo),
+    write_report(d, "spec-review-report.md", *fingerprint(repo, "HEAD", "design"),
                  body="# 设计审报告\n", design_approved="true")
     commit_all(repo, "spec-review report (approved)")
     (d / "tickets.md").write_text(PLAN2_TICKETS, encoding="utf-8")

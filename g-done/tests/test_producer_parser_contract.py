@@ -28,7 +28,7 @@ def run_producer(repo, step):
     # [impl-review-fix DF6] 固定文件名（不把 step 拼进文件名）——step 含冒号（demo:task1-slug）
     # 时旧 f"f-{step}.txt" 会造 NTFS 非法名，Windows CI 误红；文件名与契约无关，只需 porcelain 非空。
     (repo / "change.txt").write_text(step, encoding="utf-8")  # 制造非空 porcelain
-    subprocess.run([bash_executable(), bash_path(SCRIPT), step, "msg"], cwd=repo, check=True,
+    subprocess.run([bash_executable(), bash_path(SCRIPT), step, "msg", "--files", "change.txt"], cwd=repo, check=True,
                    capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%s"],
                          check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")

@@ -150,7 +150,9 @@ def test_review_and_incomplete_verify_point_to_evidence(repo):
     _, context = compare_gate(repo, "VERIFY_FAIL", 5)
     assert verify in context
 
+    commit_all(repo, "verification inputs")
     write_anchored_report(repo, directory, verify, head_sha(repo), "code", verify="PASS")
+    commit_all(repo, "verify")
     payload, context = compare_gate(repo, "RUN_VERIFY")
     assert payload["freshness"] == "fresh" and "hand-off.md" in context
 

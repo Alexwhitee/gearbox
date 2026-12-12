@@ -44,6 +44,13 @@ def test_source_is_the_only_place_it_is_authored():
     assert SP.END in text
 
 
+def test_distributed_principles_are_compact_and_retain_safeguards():
+    block = SP.SOURCE.read_bytes()
+    assert len(block) <= 1024
+    for phrase in (*HEADLINES, "不构成授权", "正式检查", "TG-23"):
+        assert phrase.encode() in block
+
+
 def test_skill_source_is_the_installed_principles_file():
     """通则源即分发文件，不维护第二份手写拷贝。"""
     assert SP.SOURCE == SP.REPO / "g-init" / "assets" / "hack" / "skill-principles.md"

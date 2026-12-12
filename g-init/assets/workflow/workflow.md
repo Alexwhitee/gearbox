@@ -39,7 +39,7 @@
 | 二 | 4 | HARD-GATE | （人工批准） | ★全流程唯一人类门 |
 | 三 | 5 | /g-done | tickets + 代码 + code-review-report.md + verify-report + 归档 + 提交 + merge | ship_gate 驱动到底；无人类门 |
 
-`[checkpoint]` = 步末调 `~/.g/hack/checkpoint-commit.sh <step> "<描述>"`（用法见脚本头注释；缺失先在运行 checkout 跑 setup.sh）。
+`[checkpoint]` = 步末调 `~/.g/hack/checkpoint-commit.sh <step> "<描述>" --files <逐文件路径...>`（用法见脚本头注释；缺失先在运行 checkout 跑 setup.sh）。
 
 ## 三、关键设计决策（内联版保留项）
 
@@ -47,13 +47,13 @@
 2. **`/clear` 只在两处阶段交界用**（一→二、二→三）：盘面纪律 + 产物自足性检验 + 去作者偏置；不要求切换模型；阶段内部要控上下文用 `/compact`。
 3. **中途不 AskUserQuestion（G2）**：决策进报告「决策登记区」（≥2 方案：选项+推荐+三面后果(系统/用户/开发循环)+主次判定），攒到门一次拍。
 4. **只停一次人类**：设计 HARD-GATE。阶段三内 ≥2 方案：有客观判据（测试/断言/基准）→ 自动选并记三镜+主次理由；无判据且影响大 → 登记区/hand-off 上抛；**MUST NOT 以自评置信硬选**。
-5. **每步 checkpoint**：`checkpoint-commit.sh` 固定 message，不 squash。普通模式 git add -A；代码审与 verify 报告必须用 `-- openspec/<文件>...` 限定路径，拒绝源码脏改动并保留无关暂存文件。
+5. **每步 checkpoint**：`checkpoint-commit.sh` 固定 message，不 squash。实施使用 `--files` 显式列出文件。归档使用 `--archive` 列出所有相关新旧文件。代码审与 verify 报告必须用 `-- openspec/<文件>...` 限定路径，拒绝源码脏改动并保留无关暂存文件。
 6. **评审两层不重复**：实现期每票双轴自审（即时闭环）+ 事后 `/g-review code`（全 change 再检查）——职责不同，别优化掉任何一个。
 7. **verify 防假✅**：唯一终门。每条 ✅ 附机验锚（测试名/commit/文件:行），无锚降级 gap；零用例的通过判核心缺口。代码审与 verify 在检查前捕获完整提交 SHA，写代码 PASS 必传 --expected-ref 并核对代码未变化。收尾票保留原始 suite-scope JSON.head 供 verify 比较，无测试层仍有此基准。
 8. **测试配置缺席不免测**：suite-scope 的 unconfigured_layers 必须查 CI/README/既有测试约定，找到命令后执行；确无该层才附依据记未覆盖。已提交的 .skip-merge + 归档 verify=PASS 可正常结束。
 9. **深度按 TG**：explore 模糊才跑；不分 S/M/L。
 10. **放行口径单一源**：实现与最终代码审共用 code-review-base.md，P0/P1 未解决阻塞，只有 P2 可自动延期；defer 台账标 new/reuse，保留历史 issue 来源并对账。
-11. **分支约定与续跑**：切分支前捕获起点，创建 change 后用 branch_context.py 保存四字段 JSON。从 a 新建默认留在功能分支且不合并，原地做则提交归档留在 a，只有明确指定才改目标。代码审/测试（--change）/ADR 用固定 base_sha，最终合并用 merge_target；缺约定须核对补录，不猜默认分支。skip merge 后明确目标再提交撤销标记，由 gate 续跑。
+11. **分支约定与续跑**：切分支前捕获起点，创建 change 后用 branch_context.py 保存四字段 JSON。从 a 新建默认留在功能分支且不合并，原地做则提交归档留在 a，只有明确指定才改目标。代码审/测试（--change）/ADR 用固定 base_sha，最终合并由 branch_context.py merge 复核验证锚和 gate 给出的两个提交号，再快进到不可变来源；缺约定须核对补录，不猜默认分支。skip merge 后明确目标再提交撤销标记，由 gate 续跑。
 
 ## 四、与规则集的关系
 

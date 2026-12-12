@@ -31,7 +31,7 @@ blob），脏树写锚 = 锚绑定不含在场未提交修订的盘面，结论�
         --domain {design,code} [--set field=value ...] [--allow-dirty] [--expected-ref <检查前完整 commit OID>]
 
     --report 为报告文件名，相对 `openspec/changes/<change>/`（如 `spec-review-report.md`）。
-    --domain design ⇒ 监视集 = change 目录内 proposal.md/design.md/specs/（tasks.md 不在内，
+    --domain design ⇒ 监视集 = change 目录内 proposal.md/design.md/decision-memo.md/specs/（tasks.md 不在内，
         与 `ship_gate.design_pathspecs` 同口径）；--domain code ⇒ 监视集 = 仓库顶层条目
         （排除 openspec），与 `ship_gate.is_stale` 的 code 分支同口径。
     --set 可重复，如 `--set design_approved=true`、`--set verify=PASS --set code_review=pass`。
@@ -40,6 +40,8 @@ blob），脏树写锚 = 锚绑定不含在场未提交修订的盘面，结论�
 """
 import argparse
 import base64
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -214,6 +216,68 @@ def _dirty_paths(root, domain, dirty_pathspecs):
     return dirty
 
 
+def _check_closing_evidence(root, prefix, ref):
+    """核对已提交的收尾证据。测试是否覆盖需求、既有红测的归因仍由评审确认。"""
+    rc, plan = sg.run_git_rc(root, "show", f"{ref}:{prefix}tickets.md")
+    closing = [n for n, rid in sg._plan_task_r_ids(plan).items() if rid.lower() == "all"]
+    if rc or len(closing) != 1:
+        _fail("验收须有唯一的 R-ID: all 收尾票")
+    directory = prefix + "impl-reports/"
+    pattern = re.escape(directory) + rf"task{closing[0]}-[^/]+\.md"
+    reports = [entry for path, entry in sg.ls_tree_map(root, ref, [directory]).items()
+               if re.fullmatch(pattern, path.decode("utf-8", "replace"))]
+    if len(reports) != 1 or reports[0][0] not in (b"100644", b"100755"):
+        _fail("缺少唯一的收尾票报告，须重新验证")
+    rc, report = sg.run_git_rc(root, "cat-file", "blob", reports[0][2].decode())
+    start = re.search(r"(?m)^[ \t]*\{", report)
+    if rc or not start:
+        _fail("收尾票报告缺少原始 suite-scope JSON")
+    try:
+        scope, end = json.JSONDecoder().raw_decode(report, start.end() - 1)
+    except ValueError:
+        _fail("收尾票报告的 suite-scope JSON 无法解析")
+    head = scope.get("head")
+    if not isinstance(head, str) or not sg._is_full_oid(head) or sg.run_git_rc(
+            root, "merge-base", "--is-ancestor", head, ref)[0]:
+        _fail("收尾票报告的 head 不是本次验收可追溯的完整提交")
+    layers = scope.get("layers")
+    discover = scope.get("unconfigured_layers", [])
+    if not isinstance(layers, dict) or not isinstance(discover, list) or not all(
+            isinstance(layer, str) for layer in discover):
+        _fail("收尾票报告缺少有效的测试层清单")
+    missing = set(layers).union(discover)
+    rows, _, known = report[end:].partition("## 既有红测")
+    known_layers = set()
+    for line in known.splitlines():
+        if line.startswith("## "):
+            break
+        fields = [v.strip() for v in line.strip().strip("|").split("|")]
+        if len(fields) == 3 and all(fields):
+            known_layers.add(fields[0])
+    for line in rows.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        layer = cells[0]
+        if len(cells) == 4 and layer in discover and cells[2].startswith("未覆盖") and cells[3]:
+            missing.discard(layer)
+        if len(cells) < 5:
+            continue
+        # 从右侧读取结果，允许命令包含 shell 管道。
+        code, count, sha = cells[-3:]
+        if not code.isdigit() or not "|".join(cells[1:-3]).strip():
+            continue
+        if code == "0":
+            if count != "未知" and not re.fullmatch(r"[1-9][0-9]*", count):
+                _fail(f"收尾票报告 {layer} 通过行用例数无效或为零")
+            if (not re.fullmatch(r"[a-f0-9]{4,64}", sha) or not head.startswith(sha)
+                    or sg.run_git_rc(root, "rev-parse", "--verify", sha + "^{commit}") != (0, head)):
+                _fail(f"收尾票报告 {layer} 被测提交与 head 不一致")
+            missing.discard(layer)
+        elif layer in known_layers:
+            missing.discard(layer)
+    if missing:
+        _fail("收尾票报告缺少测试层证据：" + "、".join(sorted(missing)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description="g-ship 权威写锚脚本：原子写入内容锚（+ 可选结论字段）")
@@ -288,6 +352,7 @@ def main(argv=None):
     new_state = dict(old_state)
     new_state.pop("reviewed_sha", None)
     new_state.pop("reviewed_manifest", None)
+    new_state.pop("verification_sha", None)
     for kv in a.set_fields:
         if "=" not in kv:
             _fail(f"--set 参数格式错误（须 field=value）：{kv!r}")
@@ -313,6 +378,20 @@ def main(argv=None):
             _fail(f"无法读取检查基准：{exc.cause}")
         if expected_digest != digest:
             _fail("源码已偏离 --expected-ref 的已检查内容，拒绝写入 PASS；重新评审/验证后再写锚")
+
+    if new_state.get("verify") == "PASS":
+        if a.domain != "code" or a.report != "verify-report.md":
+            _fail("verify PASS 只能写入代码域 verify-report.md")
+        prefix = sg.change_base(a.change)
+        try:
+            if sg.dirty_inputs(root, sg.verification_paths(prefix)):
+                _fail("验证材料存在未提交改动，请重新核验")
+            if sg.verification_digest(root, a.expected_ref, prefix) != sg.verification_digest(root, "HEAD", prefix):
+                _fail("需求、测试配置或证据已偏离 --expected-ref，须重新验证")
+            _check_closing_evidence(root, prefix, a.expected_ref)
+            new_state["verification_sha"] = sg.verification_digest(root, "HEAD", prefix, body)
+        except sg.GateIndeterminate as exc:
+            _fail(exc.cause)
 
     shipgate_lines = ["ship-gate:"]
     for field in _FIELD_ORDER:

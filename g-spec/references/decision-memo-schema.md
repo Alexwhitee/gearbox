@@ -105,12 +105,4 @@ grep 命令与输出。漏一个消费面，change 就会在 bundle 与 spec 之
 
 ## 5. 与 design.md 的关系
 
-**MUST NOT 并入 design.md。** design.md 的 `## Decisions` 只写一行指针：
-
-```markdown
-本 change 的决策全文与砍掉的候选见 [`decision-memo.md`](./decision-memo.md)。
-```
-
-理由：① `openspec instructions design --json` 的原生 Sections（Context / Goals-Non-Goals /
-Decisions / Risks-Trade-offs / Migration Plan / Open Questions）**无「承重约束」槽位**，而它最承重；
-② `/clear` 无损这条不变式单靠 memo 已满足；③ 双写失配时无优先级规则。
+`design.md` 的 `## Decisions` 记录生效选择、关键理由、验收影响和切片建议或缺席理由。备选及详细讨论链接到 `decision-memo.md` 在 change 内的对应段落，不复制讨论全文。提交前核对一致性，批准后的实质修订须重审。

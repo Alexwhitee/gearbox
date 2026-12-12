@@ -11,7 +11,7 @@
 ## 2. 入口纪律的来源
 
 - 工作树前置检查设为硬 halt，是因为脏改动会被 `git checkout -b` 带到新分支，再被
-  `checkpoint-commit.sh` 的 `git add -A` 裹入 checkpoint。
+  旧版 `checkpoint-commit.sh` 的 `git add -A` 裹入 checkpoint。
 - 派发参数采用 `subagent_type`，不用 Workflow `agentType`；后者属于已否决的调度路径。
 - 出口 `/clear` 的合法理由只有 cache 按模型隔离和产审错档纪律；主审独立性由阶段二 fresh
   reviewer 提供，MUST NOT 用“主审裁决需冷视角”重复论证。

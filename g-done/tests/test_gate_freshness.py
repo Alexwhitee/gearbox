@@ -35,8 +35,10 @@ def tail_ok(repo):
     (d / "code-review-report.md").write_text(
         _cr_verify_frontmatter(repo, head_sha(repo), code_review="pass") + "# 代码审报告\n",
         encoding="utf-8")
+    commit_all(repo, "review")
+    inputs = _sg.verification_digest(repo, "HEAD", BASE, "# 验证报告\n")
     (d / "verify-report.md").write_text(
-        _cr_verify_frontmatter(repo, head_sha(repo), verify="PASS") + "# 验证报告\n",
+        _cr_verify_frontmatter(repo, head_sha(repo), verify="PASS", verification_sha=inputs) + "# 验证报告\n",
         encoding="utf-8")
     commit_all(repo, "reports")
     return d
@@ -112,13 +114,7 @@ def test_design_anchor_stale_on_design_edit(repo):
     code, js, _ = run_gate(repo)
     assert code == 3 and "重审" in js["reason"]
 
-def test_uncommitted_report_still_evaluated_by_its_own_anchor(repo):
-    # [harden-gate-git-layer Task1 · ADR-1] 原用例名 test_uncommitted_report_is_fresh，
-    # 断言 freshness == "uncommitted"。该语义随**反推锚**一并退役：旧实现只能从
-    # `git log -1 -- <report>` 反推锚，报告没进过提交 ⇒ 推不出锚 ⇒ 只好特判 uncommitted。
-    # 新实现的锚是报告自己录下的内容指纹，**与报告有没有进过提交无关**——未提交的
-    # 报告照样带得出有效锚，照常参与失鲜求值（Q3=A「人机同权、手写产物合法」由此保住：
-    # 手写报告不被拒，只是同样要落锚）。故本用例改为验「未提交的报告仍经其自录锚正常求值」。
+def test_uncommitted_report_cannot_authorize_handoff(repo):
     d = impl_done(repo)
     # [mlh-p5 Task5] live 迁 frontmatter（未提交语义靠"从未进 commit"承载，与锚承载格式无关）
     (d / "code-review-report.md").write_text(
@@ -133,11 +129,9 @@ def test_uncommitted_report_still_evaluated_by_its_own_anchor(repo):
         _cr_verify_frontmatter(repo, head_sha(repo), verify="PASS") + "新一轮手写\n",
         encoding="utf-8")
     code, js, _ = run_gate(repo)
-    # 〔H1〕active 存在 → RUN_VERIFY（非 SHIPPED）。未提交的 verify-report 携带指向当前
-    # HEAD 的有效锚 ⇒ 正常求值、判 fresh（而非旧的特判 "uncommitted"），且**不**因
-    # 「没进过提交」被判缺锚 UNKNOWN——人机同权保住。
-    assert code == 0 and js["verdict"] == "RUN_VERIFY"
-    assert js["freshness"] == "fresh"
+    assert code == 0 and js["verdict"] == "STEP_IN_PROGRESS"
+    assert js.get("freshness") != "fresh"
+
 
 def test_openspec_only_commits_keep_fresh(repo):
     d = tail_ok(repo)
@@ -204,7 +198,7 @@ def test_impl_source_edits_and_plan_checkbox_flip_keep_design_fresh(repo):
     或整棵树），实现期的正常动作会立刻把设计门自锁死。
 
     实现期两个正常动作各来一次：① 改源码 ② 勾 `tickets.md` 的复选框
-    （它是**实现计划**，不在 design 监视集内——监视集只有 proposal/design 与 specs/）。
+    （它是**实现计划**，不在 design 监视集内——监视集包含 proposal/design、决策纪要与 specs/）。
     """
     d = approved_change(repo, plan=PLAN2_TICKETS)
     (repo / "src.py").write_text("# impl\n", encoding="utf-8")
@@ -546,10 +540,10 @@ def test_retired_checkbox_exemption_cluster_leaves_no_dangling_reference():
 
 
 def test_design_watched_names_exclude_tasks_md():
-    """〔D2〕监视集只含 proposal.md / design.md（+ specs/ 子树），tasks.md 不在其中。"""
-    assert set(_sg.DESIGN_WATCHED_NAMES) == {"proposal.md", "design.md"}
+    """〔D2〕设计监视集含决策纪要与 specs/ 子树，tasks.md 不在其中。"""
+    assert set(_sg.DESIGN_WATCHED_NAMES) == {"proposal.md", "design.md", "decision-memo.md"}
     assert _sg.design_pathspecs(BASE) == [
-        BASE + "proposal.md", BASE + "design.md", BASE + "specs/"]
+        BASE + "proposal.md", BASE + "design.md", BASE + "decision-memo.md", BASE + "specs/"]
 
 
 def test_stale_verdict_carries_no_trigger_payload(repo):
@@ -632,26 +626,11 @@ def test_window_continue_impl_evaluates_design_freshness(repo):
     _revise_design(d, repo)
     _assert_windowed_refusal(repo, d)
 
-# ── 5.3d 窗口之外：代码审期 / 收尾期修订四件套 MUST NOT 判 design 失鲜 ──
-
-def test_window_closed_during_code_review(repo):
-    """代码审期修订四件套 ⇒ 不判 design 失鲜。"""
-    d = impl_done(repo)                            # plan 全勾、无 cr 报告 ⇒ 窗口右边界之外
-    assert run_gate(repo)[1]["verdict"] == "RUN_CODE_REVIEW"
+@pytest.mark.parametrize("setup", [impl_done, tail_ok])
+def test_design_drift_during_review_or_wrapup_requires_new_approval(repo, setup):
+    d = setup(repo)
     _revise_design(d, repo)
-    code, js, _h = run_gate(repo)
-    assert js["verdict"] != "REFUSE_START", f"窗口外仍判 design 失鲜：{js}"
-    assert code == 0 and js["verdict"] == "RUN_CODE_REVIEW", js
-
-def test_window_closed_during_wrapup(repo):
-    """收尾期（cr + verify 均已出结论）修订四件套 ⇒ 不判 design 失鲜。"""
-    d = tail_ok(repo)
-    assert run_gate(repo)[1]["verdict"] == "RUN_VERIFY"
-    _revise_design(d, repo)
-    code, js, _h = run_gate(repo)
-    assert js["verdict"] != "REFUSE_START", f"窗口外仍判 design 失鲜：{js}"
-    # 四件套是 openspec/ 内路径 ⇒ code 域顶层条目不变 ⇒ 也不该触 RERUN_STALE
-    assert code == 0 and js["verdict"] == "RUN_VERIFY", js
+    _assert_windowed_refusal(repo, d)
 
 
 # ══ [harden-gate-git-layer Task5 · ADR-2 · tasks 2.3 · 测试 5.11a/5.11b/5.12] code 域 ══
@@ -673,8 +652,10 @@ def _anchor_code_reports(repo, d, ref, verify="PASS"):
     (d / "code-review-report.md").write_text(
         f"---\nship-gate:\n  code_review: pass\n  reviewed_sha: {sha}\n"
         f'  reviewed_manifest: "{manifest}"\n---\n# 代码审报告\n', encoding="utf-8")
+    commit_all(repo, "review")
+    inputs = _sg.verification_digest(repo, "HEAD", BASE, "# 验证报告\n")
     (d / "verify-report.md").write_text(
-        f"---\nship-gate:\n  verify: {verify}\n  reviewed_sha: {sha}\n"
+        f"---\nship-gate:\n  verification_sha: {inputs}\n  verify: {verify}\n  reviewed_sha: {sha}\n"
         f'  reviewed_manifest: "{manifest}"\n---\n# 验证报告\n', encoding="utf-8")
     commit_all(repo, "code/verify 报告锚基线")
 
@@ -805,3 +786,18 @@ def test_amend_rewriting_history_without_content_change_stays_fresh(repo):
     assert (stale, freshness) == (False, "fresh")
     code, js, _h = run_gate(repo)
     assert js["verdict"] == "CONTINUE_IMPL"
+
+
+@pytest.mark.parametrize("path", ["openspec/config.yaml", BASE + "tasks.md", BASE + "tickets.md",
+                                  BASE + "verify-report.md", BASE + "impl-reports/task2-test.md"])
+def test_verify_material_change_invalidates_pass(repo, path):
+    d = tail_ok(repo)
+    assert run_gate(repo)[1]["freshness"] == "fresh"
+    file = repo / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a", encoding="utf-8") as out:
+        out.write("\nchanged evidence\n")
+    assert run_gate(repo)[1].get("freshness") != "fresh"
+    commit_all(repo, "changed verification inputs")
+    state = run_gate(repo)[1]
+    assert state["verdict"] == "RERUN_STALE" and state["next"] == "g-done"

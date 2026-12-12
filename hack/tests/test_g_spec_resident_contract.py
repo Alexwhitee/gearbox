@@ -187,7 +187,9 @@ def test_final_review_accepts_change_directory_traceability():
     text = _text()
     assert "追溯边界是整个 change 目录" in text
     assert "只在 `decision-memo.md` 中保留被砍候选与理由也合法" in text
-    assert "design.md` 的一行纪要指针是合法路径" in text
+    assert "生效选择、关键理由、验收影响" in text
+    assert "只留一行" not in text
+    assert "只有全部必需产物已完成" in text
 
 
 def test_t132_contract_is_documented_but_not_implemented():

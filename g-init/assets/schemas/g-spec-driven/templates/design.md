@@ -14,7 +14,7 @@
 
 ## Decisions
 
-<!-- Key design decisions with rationale and alternatives considered -->
+<!-- Effective choices, rationale, acceptance impact and slicing proposal (or why omitted). Link alternatives in decision-memo.md. -->
 
 ## Risks / Trade-offs
 

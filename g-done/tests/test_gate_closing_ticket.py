@@ -209,3 +209,17 @@ def test_fenced_aggregate_mention_does_not_satisfy_format(tmp_path):
         encoding="utf-8")
     ok, note = _sg.plan_closing_ticket_check(plan)
     assert ok is False and "聚合" in note
+
+
+def test_closing_contract_and_legacy_templates(tmp_path):
+    plan = tmp_path / "tickets.md"
+    for title, body, valid in [
+        ("Final validation", "Run suite", True),
+        ("任意本地化标题", "**Verification:** suite-scope", True),
+        ("实现验证", "不要运行聚合测试", False),
+        ("实现验证", "**Verification:** skip\n运行聚合测试", False),
+    ]:
+        plan.write_text("### Task 1: A\n**Blocked-by:** none\n- [ ] s\n"
+                        f"### Task 2: {title}\n**Blocked-by:** 1\n**R-ID:** all\n{body}\n",
+                        encoding="utf-8")
+        assert _sg.plan_closing_ticket_check(plan)[0] is valid

@@ -80,3 +80,36 @@ def test_rename_name_with_backticks_inside(tmp_path):
 def test_missing_archive_dir_is_usage_error(tmp_path):
     r = _run(tmp_path / "nope")
     assert r.returncode == 2
+
+
+def test_nested_paths_with_same_basename_do_not_alias(tmp_path):
+    delta = "## ADDED Requirements\n\n### Requirement: Owner\n"
+    archive = _layout(tmp_path, delta, _spec("Owner"), "access")
+    nested = archive / "specs/identity/access"
+    nested.mkdir(parents=True)
+    (nested / "spec.md").write_text(delta)
+    r = _run(archive)
+    assert r.returncode == 1 and "identity/access" in r.stdout
+    main = tmp_path / "openspec/specs/identity/access"
+    main.mkdir(parents=True)
+    (main / "spec.md").write_text(_spec("Owner"))
+    assert _run(archive).returncode == 0
+
+
+def test_zero_scan_requires_explicit_skip(tmp_path):
+    archive = _layout(tmp_path, "not a delta")
+    assert _run(archive).returncode != 0
+    (archive / "specs/cap/spec.md").unlink()
+    assert _run(archive).returncode != 0
+    (archive / ".openspec.yaml").write_text("skip_specs: true\n")
+    assert _run(archive).returncode == 0
+
+
+def test_same_name_changed_body_shows_diff_without_claiming_semantic_equivalence(tmp_path):
+    delta = "## MODIFIED Requirements\n### Requirement: Owner\nOnly the owner can read.\n"
+    main = "## Requirements\n### Requirement: Owner\nAll visitors can read.\n"
+    result = _run(_layout(tmp_path, delta, main))
+    assert result.returncode == 0
+    assert "正文差异" in result.stdout and "全部同步" not in result.stdout
+    assert "-Only the owner can read." in result.stdout
+    assert "+All visitors can read." in result.stdout

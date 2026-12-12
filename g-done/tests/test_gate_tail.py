@@ -41,6 +41,7 @@ def test_verify_pass_active_present_run_verify(repo):
     d = impl_done(repo)
     write_anchored_report(repo, d, "code-review-report.md", head_sha(repo), "code",
                           body="# 代码审报告\n", code_review="pass")
+    commit_all(repo, "review")
     write_anchored_report(repo, d, "verify-report.md", head_sha(repo), "code",
                           body="# 验证报告\n", verify="PASS")
     (d / "hand-off.md").write_text("交接\n", encoding="utf-8")
@@ -74,6 +75,7 @@ def test_verify_pass_but_no_handoff_run_verify_step(repo):
     d = impl_done(repo)
     write_anchored_report(repo, d, "code-review-report.md", head_sha(repo), "code",
                           body="# 代码审报告\n", code_review="pass")
+    commit_all(repo, "review")
     write_anchored_report(repo, d, "verify-report.md", head_sha(repo), "code",
                           body="# 验证报告\n", verify="PASS")
     commit_all(repo, "tail")

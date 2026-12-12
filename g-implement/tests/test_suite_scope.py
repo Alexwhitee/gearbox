@@ -1009,7 +1009,7 @@ def test_head_mode_reads_config_from_head_snapshot_not_worktree(tmp_path):
     code, out, err = _run_suite_scope(repo, base=root_sha, head=c1_sha, check_exit=0)
     data = _parse(out)
     assert data["domains_configured"] is True
-    assert data["hit_domains"] == ["tools"]
+    assert data["hit_domains"] == ["project", "tools"]  # 新增配置影响所有域
     assert data["head"] == c1_sha
 
 
@@ -1090,3 +1090,14 @@ def test_change_without_branch_context_cannot_guess_main(tmp_path):
     _write(repo, "openspec/changes/demo/proposal.md", "# legacy\n")
     _, _, err = _run_suite_scope(repo, change="demo", check_exit=6)
     assert "分支约定不可用" in err and "补录" in err
+
+
+def test_config_only_change_retests_all_domains(tmp_path):
+    repo = _base_repo_with_domains(tmp_path)
+    _write_config(repo, DOMAINS_CONFIG.replace("echo tools-cmd", "echo changed"))
+    _commit(repo, "update test config")
+    _, out, _ = _run_suite_scope(repo, base="main", head="HEAD", check_exit=0)
+    result = _parse(out)
+    assert set(result["hit_domains"]) == {"tools", "project"}
+    assert "openspec/config.yaml" in {m["path"] for m in result["mapping"]}
+    assert result["layers"]["tools"]["full"] == "echo changed"
